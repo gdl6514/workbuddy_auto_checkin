@@ -6,7 +6,8 @@
   1. 一次运行把签到与派猫都做掉；
   2. 先领已到家的旅行积分，再判断能否派新一趟；今日名额已用则不派；
   3. 签到与猫猫状态分开汇报；
-  4. 猫猫失败不污染签到结论 —— 签到成功即整体成功。
+  4. 猫猫失败不污染签到结论 —— 签到成功即整体成功；
+  5. 仅当天首次成功领取（CLAIMED）时推送一次，ALREADY 不重复提醒。
 
 凭证来自 GitHub Secret（由本机 refresh_token.py 注入），只读环境变量，不落盘、不打日志。
 """
@@ -394,9 +395,16 @@ def main():
     checkin_line = ("✅ " if checkin_ok else "❌ ") + checkin["report"]
     buddy_line = ("🐱 " + buddy.get("report", "")) if buddy.get("report") else "🐱 无结论"
 
-    # 推送状态与业务结论分开呈现：失败原因可诊断，但不污染签到结论
+    # 推送策略：仅当天首次成功领取（CLAIMED）时推送一次；
+    # ALREADY 等其它结果不推送，避免一天三次定时重复提醒。
+    # 依据服务端「今日是否已签」判定，无需跨运行持久化状态。
+    claimed = checkin.get("result") == "CLAIMED"
     push_ok, push_reason = None, "未配置（缺少 FEISHU_WEBHOOK，本次不推送）"
-    if webhook:
+    if not claimed:
+        push_reason = ("跳过（今日已领取，避免重复提醒）"
+                       if checkin.get("result") == "ALREADY"
+                       else "跳过（未成功领取，无需推送）")
+    elif webhook:
         push_ok, push_reason = push_feishu(webhook, "每日自动化", checkin_line, buddy_line, overall_ok)
 
     result = {
@@ -411,8 +419,11 @@ def main():
     result_file = os.environ.get("WB_RESULT_FILE")
     if result_file:
         try:
-            push_line = ("✅ 已推送到飞书" if push_ok
-                         else "❌ 推送失败：%s" % push_reason)
+            if not claimed:
+                push_line = "ℹ️ %s" % push_reason
+            else:
+                push_line = ("✅ 已推送到飞书" if push_ok
+                             else "❌ 推送失败：%s" % push_reason)
             with open(result_file, "w", encoding="utf-8") as f:
                 f.write("| 项目 | 结论 |\n| --- | --- |\n")
                 f.write("| 签到 | %s |\n" % checkin_line)
